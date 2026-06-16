@@ -664,6 +664,72 @@ class TopologicalParticleFilter:
             delta_secs=0.0,
         )
 
+    def apply_particle_weights(
+        self,
+        weights: Sequence[float],
+        diagnostics: dict | None = None,
+        resample: bool = True,
+    ) -> FilterStepResult:
+        """Apply externally computed particle weights and keep graph constraints.
+
+        This is the integration point for measurement models that live outside
+        this package, such as Outdoor_SLPF's semantic-wall/GNSS likelihood.
+        """
+        if self.particles is None:
+            raise RuntimeError("Filter must be initialized before applying weights.")
+
+        normalized_weights = normalize_weights(weights)
+        if normalized_weights.shape[0] != self.particles.shape[0]:
+            raise ValueError(
+                "External weights must have one value per particle "
+                f"({normalized_weights.shape[0]} != {self.particles.shape[0]})."
+            )
+
+        weighted_distribution = node_distribution(
+            self.topological_map,
+            self.particles,
+            weights=normalized_weights,
+        )
+        estimated_node_index = int(np.argmax(weighted_distribution))
+        estimated_pose = estimate_pose_from_particles(self.particles, normalized_weights)
+
+        if resample:
+            self.particles = adaptive_resample(
+                self.particles,
+                weights=normalized_weights,
+                topological_map=self.topological_map,
+                only_connected=self.only_connected,
+                unconnected_jump_distance=self.unconnected_jump_distance,
+                rng=self.rng,
+            )
+            self.weights = np.full(len(self.particles), 1.0 / len(self.particles), dtype=np.float64)
+        else:
+            self.weights = normalized_weights
+
+        self._update_connectivity_mode()
+
+        result_distribution = node_distribution(self.topological_map, self.particles)
+        result_weights = (
+            np.full(len(self.particles), 1.0 / len(self.particles), dtype=np.float64)
+            if resample
+            else normalized_weights.copy()
+        )
+        result_diagnostics = dict(diagnostics or {})
+        result_diagnostics["step_type"] = result_diagnostics.get("step_type", "external_weight_update")
+        result_diagnostics["only_connected"] = bool(self.only_connected)
+        result_diagnostics["entropy"] = compute_entropy(result_distribution)
+        result_diagnostics["weighted_entropy"] = compute_entropy(weighted_distribution)
+
+        return FilterStepResult(
+            estimated_node_index=estimated_node_index,
+            estimated_node_name=self.topological_map.node_name(estimated_node_index),
+            estimated_pose=estimated_pose,
+            node_distribution=result_distribution,
+            particles=self.particles.copy(),
+            weights=result_weights,
+            diagnostics=result_diagnostics,
+        )
+
     def current_distribution(self) -> np.ndarray | None:
         if self.particles is None:
             return None

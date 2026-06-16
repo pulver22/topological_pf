@@ -78,6 +78,37 @@ class TopologicalParticleFilterTests(unittest.TestCase):
         self.assertIsNotNone(result)
         self.assertAlmostEqual(float(np.sum(result.node_distribution)), 1.0, places=8)
 
+    def test_apply_particle_weights_biases_external_measurement(self):
+        pf = TopologicalParticleFilter(self.graph, num_particles=300, rng=np.random.default_rng(14))
+        _ = pf.update_pose_observation(0.0, 0.0, 10.0, 10.0, identifying=False, delta_secs=0.0)
+
+        weights = np.full(len(pf.particles), 0.01, dtype=np.float64)
+        weights[pf.particles[:, PARTICLE_NODE].astype(int) == 2] = 1.0
+        result = pf.apply_particle_weights(weights)
+
+        self.assertEqual(result.estimated_node_name, "C")
+        self.assertGreater(result.node_distribution[2], result.node_distribution[0])
+        self.assertGreater(result.node_distribution[2], result.node_distribution[1])
+        self.assertAlmostEqual(float(np.sum(result.node_distribution)), 1.0, places=8)
+
+    def test_apply_particle_weights_keeps_particles_on_valid_nodes(self):
+        pf = TopologicalParticleFilter(self.graph, num_particles=200, rng=np.random.default_rng(18))
+        _ = pf.update_pose_observation(1.0, 0.0, 1.0, 1.0, identifying=True, delta_secs=0.0)
+
+        result = pf.apply_particle_weights(np.ones(len(pf.particles), dtype=np.float64))
+        nodes_after = result.particles[:, PARTICLE_NODE].astype(int)
+
+        self.assertTrue(np.all(nodes_after >= 0))
+        self.assertTrue(np.all(nodes_after < self.graph.num_nodes))
+        self.assertTrue(np.allclose(result.particles[:, 0:2], self.graph.node_coords[nodes_after]))
+
+    def test_apply_particle_weights_requires_matching_shape(self):
+        pf = TopologicalParticleFilter(self.graph, num_particles=50, rng=np.random.default_rng(20))
+        _ = pf.update_pose_observation(0.0, 0.0, 1.0, 1.0, identifying=True, delta_secs=0.0)
+
+        with self.assertRaises(ValueError):
+            pf.apply_particle_weights(np.ones(len(pf.particles) - 1, dtype=np.float64))
+
 
 if __name__ == "__main__":
     unittest.main()
